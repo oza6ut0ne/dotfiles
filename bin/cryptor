@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # dependencies = [
-#     "pycryptodomex>=3.23.0",
+#     "pycryptodome>=4.8.1",
 # ]
 # ///
 
@@ -15,17 +15,14 @@ from io import BytesIO
 from pathlib import Path
 from typing import Literal
 
-from Cryptodome.Cipher import AES, PKCS1_OAEP
-from Cryptodome.Hash import SHA512
-from Cryptodome.Protocol import HPKE
-from Cryptodome.Protocol.KDF import PBKDF2
-from Cryptodome.PublicKey import ECC, RSA
-from Cryptodome.Random import get_random_bytes
+from Crypto.Cipher import AES, PKCS1_OAEP
+from Crypto.Hash import SHA512
+from Crypto.Protocol import HPKE
+from Crypto.Protocol.KDF import PBKDF2
+from Crypto.PublicKey import MLKEM, RSA
+from Crypto.Random import get_random_bytes
 
-X25519_KEY_BYTES = 32
-X25519_ENC_BYTES = 32
-INFO = b'cryptor'
-
+MLKEM_ENC_BYTES = 1088
 RSA_KEY_BITS = 4096
 PKCS = 8
 PROTECTION = 'PBKDF2WithHMAC-SHA512AndAES256-CBC'
@@ -49,9 +46,9 @@ try:
 except ValueError:
     pass
 
-USE_X25519 = os.environ.get('CRYPTOR_X25519', False)
+USE_MLKEM = os.environ.get('CRYPTOR_MLKEM', False)
 try:
-    USE_X25519 = int(USE_X25519)
+    USE_MLKEM = int(USE_MLKEM)
 except ValueError:
     pass
 
@@ -95,10 +92,10 @@ def parse_args():
         action='store_true',
     )
     parser.add_argument(
-        '-x',
-        '--x25519',
+        '-m',
+        '--mlkem',
         action='store_true',
-        default=USE_X25519,
+        default=USE_MLKEM,
     )
     parser.add_argument(
         '-r',
@@ -130,27 +127,27 @@ def parse_args():
 
 
 def generate_keypair(
-    algorithm: Literal['Curve25519', 'RSA'] = 'Curve25519',
+    algorithm: Literal['MLKEM', 'RSA'] = 'MLKEM',
     path: str | Path = DEFAULT_PRIVATE_KEY,
     passphrase: str | None = None,
     bits: int = RSA_KEY_BITS,
 ):
-    if algorithm == 'Curve25519':
-        return generate_keypair_x25519(path, passphrase)
+    if algorithm == 'MLKEM':
+        return generate_keypair_mlkem(path, passphrase)
 
     return generate_keypair_rsa(path, passphrase, bits)
 
 
 def encrypt(
     plaintext: bytes,
-    algorithm: Literal['Curve25519', 'RSA', 'Symmetric'] = 'Curve25519',
+    algorithm: Literal['MLKEM', 'RSA', 'Symmetric'] = 'MLKEM',
     key_path: str | Path = DEFAULT_PUBLIC_KEY,
     key: bytes | None = None,
     passphrase: str | None = None,
     binary: bool = False,
 ):
-    if algorithm == 'Curve25519':
-        return encrypt_x25519(plaintext, key_path, key, binary)
+    if algorithm == 'MLKEM':
+        return encrypt_mlkem(plaintext, key_path, key, binary)
     elif algorithm == 'RSA':
         return encrypt_rsa(plaintext, key_path, key, binary)
 
@@ -159,21 +156,21 @@ def encrypt(
 
 def decrypt(
     encrypted: bytes,
-    algorithm: Literal['Curve25519', 'RSA', 'Symmetric'] = 'Curve25519',
+    algorithm: Literal['MLKEM', 'RSA', 'Symmetric'] = 'MLKEM',
     key_path: str | Path = DEFAULT_PRIVATE_KEY,
     key: bytes | None = None,
     passphrase: str | None = None,
     binary: bool = False,
 ):
-    if algorithm == 'Curve25519':
-        return decrypt_x25519(encrypted, key_path, key, passphrase, binary)
+    if algorithm == 'MLKEM':
+        return decrypt_mlkem(encrypted, key_path, key, passphrase, binary)
     elif algorithm == 'RSA':
         return decrypt_rsa(encrypted, key_path, key, passphrase, binary)
 
     return decrypt_symmetric(encrypted, passphrase, binary)
 
 
-def generate_keypair_x25519(
+def generate_keypair_mlkem(
     path: str | Path = DEFAULT_PRIVATE_KEY,
     passphrase: str | None = None,
 ):
@@ -186,14 +183,11 @@ def generate_keypair_x25519(
 
     passphrase = passphrase or PASSPHRASE or getpass('Passphrase: ')
 
-    new_key = ECC.generate(curve='Curve25519')
+    new_key = MLKEM.generate(param_set=MLKEM.ML_KEM_768)
     if passphrase:
         private_key = new_key.export_key(
             format='PEM',
             passphrase=passphrase,
-            use_pkcs8=True,
-            protection=PROTECTION,
-            prot_params={'iteration_count': ITERATION_COUNT},
         )
     else:
         private_key = new_key.export_key(format='PEM')
@@ -245,7 +239,7 @@ def generate_keypair_rsa(
         f.write(public_key)
 
 
-def get_x25519_cipher(
+def get_mlkem_cipher(
     key_path: str | Path | None = None,
     key: str | bytes | None = None,
     enc: bytes | None = None,
@@ -258,26 +252,25 @@ def get_x25519_cipher(
         with Path(key_path).expanduser().resolve().open('r') as f:
             key = f.read()
     try:
-        ecckey = ECC.import_key(key)
+        mlkemkey = MLKEM.import_key(key)
     except ValueError:
         passphrase = passphrase or PASSPHRASE or getpass('Passphrase: ')
-        ecckey = ECC.import_key(key, passphrase=passphrase)
+        mlkemkey = MLKEM.import_key(key, passphrase=passphrase)
     return HPKE.new(
-        receiver_key=ecckey,
+        receiver_key=mlkemkey,
         aead_id=HPKE.AEAD.AES256_GCM,
         enc=enc,
-        info=INFO,
     )
 
 
-def encrypt_x25519(
+def encrypt_mlkem(
     plaintext: bytes,
     key_path: str | Path = DEFAULT_PUBLIC_KEY,
     key: bytes | None = None,
     binary: bool = False,
 ):
     compressed_text = zlib.compress(plaintext)
-    encryptor = get_x25519_cipher(key_path, key)
+    encryptor = get_mlkem_cipher(key_path, key)
     ciphertext = encryptor.seal(compressed_text)
 
     msg_payload = encryptor.enc + ciphertext
@@ -286,7 +279,7 @@ def encrypt_x25519(
     return base64.encodebytes(msg_payload)
 
 
-def decrypt_x25519(
+def decrypt_mlkem(
     encrypted: bytes,
     key_path: str | Path = DEFAULT_PRIVATE_KEY,
     key: bytes | None = None,
@@ -295,9 +288,9 @@ def decrypt_x25519(
 ):
     if not binary:
         encrypted = base64.decodebytes(encrypted)
-    enc = encrypted[:X25519_ENC_BYTES]
-    ciphertext = encrypted[X25519_ENC_BYTES:]
-    encryptor = get_x25519_cipher(key_path, key, enc, passphrase)
+    enc = encrypted[:MLKEM_ENC_BYTES]
+    ciphertext = encrypted[MLKEM_ENC_BYTES:]
+    encryptor = get_mlkem_cipher(key_path, key, enc, passphrase)
 
     decrypted = encryptor.unseal(ciphertext)
     plaintext = zlib.decompress(decrypted)
@@ -426,7 +419,7 @@ def decrypt_symmetric(
 
 def main():
     args = parse_args()
-    algorithm = 'Curve25519'
+    algorithm = 'MLKEM'
     if not args.generate_keys and args.symmetric:
         algorithm = 'Symmetric'
     elif args.rsa:
@@ -480,7 +473,7 @@ def main():
         return
 
     if args.decrypt:
-        if not args.x25519 and not args.rsa and not args.symmetric:
+        if not args.mlkem and not args.rsa and not args.symmetric:
             in_bytes = input_bytes
             if not args.binary:
                 in_bytes = base64.decodebytes(input_bytes)
