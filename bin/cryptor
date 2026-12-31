@@ -457,6 +457,7 @@ def main():
                     input_bytes,
                     algorithm=algorithm,
                     key_path=key_path,
+                    passphrase=args.passphrase,
                     binary=args.binary,
                 )
             )
@@ -466,6 +467,7 @@ def main():
                 input_bytes,
                 algorithm=algorithm,
                 key_path=key_path,
+                passphrase=args.passphrase,
                 binary=args.binary,
             )
         )
